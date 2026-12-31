@@ -284,6 +284,25 @@ describe('tasks without a date, where the filters differ', () => {
   });
 });
 
+describe('repeating tasks', () => {
+  it('moves on, keeps the finished date and leaves one task in the series', async () => {
+    const created = await call('create_task', {
+      calendar_id: WORK,
+      summary: 'Water the plants on sabre',
+      due: '2026-09-07T09:00:00',
+      recurrence: 'FREQ=WEEKLY',
+    });
+    const done = await call('complete_task', { id: created.id });
+    expect(done.series_continues).toBe(true);
+    const next = await call('get_task', { id: created.id });
+    expect(JSON.stringify(next.task)).toContain('2026-09-14');
+    const copy = await call('get_task', { id: done.completed_id });
+    expect(JSON.stringify(copy.task)).toContain('COMPLETED');
+    await call('delete_task', { id: done.completed_id });
+    await call('delete_task', { id: created.id });
+  });
+});
+
 describe('free/busy, where the answer shape differs', () => {
   it('answers with periods, however this server got them', async () => {
     // Radicale expands a free-busy query itself. sabre answers with FREEBUSY

@@ -169,6 +169,7 @@ Adds an event to a calendar. The UID and the file name are generated here, so an
 | `transparent` | boolean | no | True to leave the time free rather than marking it busy. |
 | `recurrence` | string | no | A raw RRULE, e.g. "FREQ=WEEKLY;BYDAY=MO;COUNT=10". Given as written rather than as separate fields, because the rule grammar is richer than any short set of parameters, and a half-modelled rule is how a series ends up wrong. |
 | `alarms` | object[] | no | Replaces the plain DISPLAY reminders. An empty array removes them. Reminders this server cannot write — email alarms, repeating ones, ones with an attachment — are always kept, and the answer says how many. |
+| `attendees` | string[] | no | Email addresses to invite. Only addresses the operator listed in CALDAV_GUESTS are accepted. Replaces the guests from that list: one left out is uninvited, and an empty array uninvites them all. Other guests stay as they are. A server with scheduling notifies every guest who is added, removed or affected by a change. |
 
 ### `update_event` 👤
 
@@ -190,6 +191,7 @@ Changes the fields named and leaves everything else exactly as it was — includ
 | `status` | `"CONFIRMED"` \| `"TENTATIVE"` \| `"CANCELLED"` | no |  |
 | `transparent` | boolean | no |  |
 | `alarms` | object[] | no | Replaces the plain DISPLAY reminders. An empty array removes them. Reminders this server cannot write — email alarms, repeating ones, ones with an attachment — are always kept, and the answer says how many. |
+| `attendees` | string[] | no | Email addresses to invite. Only addresses the operator listed in CALDAV_GUESTS are accepted. Replaces the guests from that list: one left out is uninvited, and an empty array uninvites them all. Other guests stay as they are. A server with scheduling notifies every guest who is added, removed or affected by a change. |
 | `confirm_token` | string | no | Token from the first call of this tool. |
 
 ### `delete_event` 👤
@@ -220,7 +222,7 @@ Copies an event into another calendar and removes it from the first. The content
 
 **Accept or decline an invitation** — write
 
-Sets your own participation status on an event you were invited to. On a server with scheduling enabled this sends a reply to the organiser, which cannot be unsent — so it asks first. It changes only your own attendee line and never anybody else’s. This server cannot add or remove attendees at all.
+Sets your own participation status on an event you were invited to. On a server with scheduling enabled this sends a reply to the organiser, which cannot be unsent — so it asks first. It changes only your own attendee line and never anybody else’s.
 
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
@@ -245,6 +247,7 @@ Adds a task to a calendar that accepts them. list_calendars reports which do —
 | `priority` | integer | no | 1 is highest, 9 lowest, 0 undefined — as RFC 5545 has it. |
 | `categories` | unknown | no | Replaces every category. Pass null or an empty array to clear. |
 | `alarms` | object[] | no | Replaces the plain DISPLAY reminders. An empty array removes them. Reminders this server cannot write — email alarms, repeating ones, ones with an attachment — are always kept, and the answer says how many. |
+| `recurrence` | string | no | Makes the task repeat: a raw RRULE, e.g. "FREQ=WEEKLY;BYDAY=MO". Needs `due`, which is the first date and has to be one the rule lands on; leave `start` out. |
 
 ### `update_task`
 
@@ -264,17 +267,21 @@ Changes the fields named and leaves everything else as it was. Pass null to clea
 | `percent_complete` | integer | no |  |
 | `categories` | unknown | no | Replaces every category. Pass null or an empty array to clear. |
 | `alarms` | object[] | no | Replaces the plain DISPLAY reminders. An empty array removes them. Reminders this server cannot write — email alarms, repeating ones, ones with an attachment — are always kept, and the answer says how many. |
+| `recurrence` | string | no | A raw RRULE that replaces the task’s rule. Needs a due date the rule lands on. Pass null to stop the task repeating, leave it out to keep the rule. On a repeating task a new `due` moves the start with it. |
 
 ### `complete_task`
 
 **Mark a task done, or reopen it** — write
 
-Sets the task’s status. Marking it done records the completion time and sets it to 100 %; reopening clears both. The previous state is written down in the entry, so this is reversible — which is why it does not ask first.
+Marks a task done and records the completion time. For a repeating task this finishes one date: the finished date is kept as a completed task of its own, and the series moves on to its next open date. Without an occurrence id that is the earliest open date. Pass `done: false` to reopen a completed task.
+
+A repeating task whose dates were edited one by one (`RECURRENCE-ID`), or that has extra dates (`RDATE`), is refused: moving such a series on would lose them.
 
 | Parameter | Type | Required | Description |
 | --- | --- | --- | --- |
 | `id` | string | yes | An id from a listing tool. Not meant to be built by hand. |
 | `done` | boolean | no | Defaults to true. Pass false to reopen a completed task. |
+| `whole_series` | boolean | no | For a repeating task: finish the whole series, so that it does not come back. Defaults to false, which finishes one date. |
 
 ### `delete_task` 👤
 

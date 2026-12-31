@@ -95,6 +95,7 @@ Tested against Radicale and Baikal (sabre/dav) in CI on every pull request.
 | `CALDAV_CALENDARS`       | no       | Comma-separated calendars this server may touch, by path or final path segment. Default: every calendar the account can see. A subscription named here is read by default.            |
 | `CALDAV_TIMEZONE`        | no       | IANA zone for timestamps that carry no offset, e.g. `Europe/Berlin`. Default `UTC`.                                                                                                   |
 | `CALDAV_USER_EMAIL`      | no       | The address you are invited as, so `respond_to_event` can find your own attendee line.                                                                                                |
+| `CALDAV_GUESTS`          | no       | Comma-separated addresses events may invite. Unset, nobody can be invited.                                                                                                            |
 | `CALDAV_MAX_EVENTS`      | no       | Entries a listing returns by default, 1–500. Default `100`.                                                                                                                           |
 | `CALDAV_READ_ONLY`       | no       | `true` registers only the read tools. Default `false`.                                                                                                                                |
 | `CALDAV_INSECURE_TLS`    | no       | `true` accepts a self-signed certificate **on the configured host only**. Default `false`.                                                                                            |
@@ -266,10 +267,10 @@ answer built from calendar content and deliberately absent from the rest — see
   operation people perform once a year in a web interface. There is no
   `MKCALENDAR` verb in this server's HTTP client at all, so no future tool can
   reach one by accident.
-- **Adding or removing attendees.** `respond_to_event` changes your own
-  participation status and nothing else, so this server cannot invite anybody or
-  cancel on anybody. Writing an attendee list is what sends invitations, and a
-  wrongly built request would email half an address book.
+- **Inviting anybody at all.** Events can carry guests, but only addresses the
+  operator lists in `CALDAV_GUESTS`; without it this server invites nobody.
+  Writing an attendee list is what sends invitations, and text inside a calendar
+  entry must not be able to talk a model into writing to a stranger.
 - **Attachment contents.** An attachment is reported as metadata — name, type,
   size, and the URL if it has one — and never fetched or decoded. That keeps
   somebody else's file out of the model's context and keeps a document parser

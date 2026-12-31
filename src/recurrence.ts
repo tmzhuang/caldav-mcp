@@ -625,7 +625,7 @@ export function instantsOfProperty(
  * arriving here is a wall clock, and the zone that applies to it is the one the
  * *series* was written in, not whatever ical.js decided.
  */
-function instantOfTime(
+export function instantOfTime(
   value: ICAL.Time,
   zone: string | undefined,
   fallbackZone: string

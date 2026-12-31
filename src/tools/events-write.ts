@@ -40,6 +40,7 @@ import {
   categoriesParam,
   confirmTokenParam,
   entityIdParam,
+  guestsParam,
   instantParam,
   recurrenceParam,
   scopeParam,
@@ -124,6 +125,7 @@ export function registerEventWriteTools(
           .describe('True to leave the time free rather than marking it busy.'),
         recurrence: recurrenceParam,
         alarms: alarmsParam,
+        attendees: guestsParam,
       }),
       annotations: CREATE,
       outputSchema: z.object({
@@ -145,6 +147,7 @@ export function registerEventWriteTools(
           args.timezone
         );
         const end = resolveEnd(args, start, context.config.timezone);
+        const self = await organiserFor(context, args.attendees);
 
         const created = await createEntry(
           context,
@@ -178,6 +181,7 @@ export function registerEventWriteTools(
               setRecurrence(component, args.recurrence);
             }
             applyAlarms(component, args.alarms, context.config.timezone);
+            applyGuests(component, args.attendees, self, context);
           }
         );
 
@@ -221,6 +225,7 @@ export function registerEventWriteTools(
         status: z.enum(['CONFIRMED', 'TENTATIVE', 'CANCELLED']).optional(),
         transparent: z.boolean().optional(),
         alarms: alarmsParam,
+        attendees: guestsParam,
         confirm_token: confirmTokenParam,
       }),
       annotations: REPLACE,
@@ -246,6 +251,8 @@ export function registerEventWriteTools(
             'caldav-mcp: nothing to change — pass at least one field.'
           );
         }
+
+        const self = await organiserFor(context, args.attendees);
 
         // Read before asking: whether this edit reaches every occurrence is a
         // fact about the stored entry, not about the id. The GET is not the
@@ -321,6 +328,7 @@ export function registerEventWriteTools(
           args.alarms,
           context.config.timezone
         );
+        applyGuests(target, args.attendees, self, context);
 
         const result = await commit(context, loaded);
 
@@ -572,8 +580,7 @@ export function registerEventWriteTools(
         'Sets your own participation status on an event you were invited to. ' +
         'On a server with scheduling enabled this sends a reply to the ' +
         'organiser, which cannot be unsent — so it asks first. It changes only ' +
-        'your own attendee line and never anybody else’s. This server cannot ' +
-        'add or remove attendees at all.',
+        'your own attendee line and never anybody else’s.',
       inputSchema: z.object({
         id: entityIdParam,
         response: z
@@ -831,6 +838,7 @@ function changeDigest(args: Record<string, unknown>): string {
     'status',
     'transparent',
     'alarms',
+    'attendees',
   ];
   // `absent` and `null` are opposite instructions, so they must not digest to
   // the same thing. The schema says it outright — "pass null to remove it,
@@ -859,6 +867,7 @@ function nothingToDo(args: Record<string, unknown>): boolean {
     'status',
     'transparent',
     'alarms',
+    'attendees',
   ];
   return fields.every((field) => args[field] === undefined);
 }
@@ -927,7 +936,7 @@ function applyTimes(
  * calendar, where every other client has to deal with it. Only a rule naming a
  * frequency is a rule.
  */
-function setRecurrence(component: ICAL.Component, rule: string): void {
+export function setRecurrence(component: ICAL.Component, rule: string): void {
   const text = rule.trim().replace(/^RRULE:/i, '');
   let recur: ICAL.Recur;
   try {
@@ -1110,6 +1119,99 @@ async function excludeOccurrence(
 }
 
 /** The ATTENDEE line matching one of the addresses this account answers as. */
+/**
+ * The address invitations go out from, checked before anything is read or
+ * written. Undefined when the call says nothing about guests.
+ */
+async function organiserFor(
+  context: ToolContext,
+  guests: readonly string[] | undefined
+): Promise<string | undefined> {
+  if (guests === undefined) return undefined;
+  const allowed = new Set(context.config.guests);
+  const refused = guests.filter((guest) => !allowed.has(guest));
+  if (refused.length > 0) {
+    throw new ToolInputError(
+      `caldav-mcp: ${quoted(refused.slice(0, 5).join(', '))} may not be ` +
+        'invited from here. The operator lists who may be in CALDAV_GUESTS' +
+        `${allowed.size === 0 ? ', which is not set' : ''}. Nothing was written.`
+    );
+  }
+  const principal = await context.discovery.principal();
+  const self = selfAddressesOf(context.config, principal.addresses).find(
+    (address) => address.includes('@')
+  );
+  if (self === undefined) {
+    throw new ToolInputError(
+      'caldav-mcp: an invitation needs an organiser, and this server does not ' +
+        'know your address. Set CALDAV_USER_EMAIL. Nothing was written.'
+    );
+  }
+  return self;
+}
+
+function addressOf(property: ICAL.Property): string {
+  return String(property.getFirstValue() ?? '')
+    .replace(/^mailto:/i, '')
+    .toLowerCase();
+}
+
+/**
+ * Sets the guests that come from CALDAV_GUESTS, leaving all others alone.
+ *
+ * A guest who stays keeps the attendee line as it is, answer included. The
+ * organiser stays on the event when the last guest goes: a scheduling server
+ * compares the two versions to decide whom to tell.
+ */
+function applyGuests(
+  component: ICAL.Component,
+  guests: readonly string[] | undefined,
+  self: string | undefined,
+  context: ToolContext
+): void {
+  if (guests === undefined || self === undefined) return;
+  const organiser = component.getFirstProperty('organizer');
+  if (organiser !== null && addressOf(organiser) !== self) {
+    throw new ToolInputError(
+      'caldav-mcp: somebody else organises this event, so its guests cannot ' +
+        'be changed from here. Nothing was written.'
+    );
+  }
+  const wanted = new Set(guests.filter((guest) => guest !== self));
+  const managed = new Set(context.config.guests);
+  const present = new Set<string>();
+  for (const property of component.getAllProperties('attendee')) {
+    const address = addressOf(property);
+    if (address !== self && managed.has(address) && !wanted.has(address)) {
+      component.removeProperty(property);
+    } else {
+      present.add(address);
+    }
+  }
+  const add = (address: string, parameters: Record<string, string>): void => {
+    const property = new ICAL.Property('attendee', component);
+    for (const [name, value] of Object.entries(parameters)) {
+      property.setParameter(name, value);
+    }
+    property.setValue(`mailto:${address}`);
+    component.addProperty(property);
+  };
+  if (wanted.size > 0) {
+    if (organiser === null) {
+      component.updatePropertyWithValue('organizer', `mailto:${self}`);
+    }
+    if (!present.has(self)) add(self, { partstat: 'ACCEPTED' });
+  }
+  for (const guest of wanted) {
+    if (present.has(guest)) continue;
+    add(guest, {
+      role: 'REQ-PARTICIPANT',
+      partstat: 'NEEDS-ACTION',
+      rsvp: 'TRUE',
+    });
+  }
+}
+
 function findSelfAttendee(
   component: ICAL.Component,
   addresses: readonly string[]

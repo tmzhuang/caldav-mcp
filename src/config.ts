@@ -45,6 +45,13 @@ export interface Config {
    */
   userEmail: string | undefined;
   /**
+   * Addresses `create_event` and `update_event` may invite, lower case. Empty
+   * means they invite nobody. A calendar entry or a mail can carry text that
+   * asks a model to invite somebody, so who may be written to is the operator's
+   * decision and not an argument's.
+   */
+  guests: readonly string[];
+  /**
    * Calendars this server may touch at all, as URLs, absolute paths or final
    * path segments. Empty array means "every calendar the credentials can see".
    *
@@ -95,7 +102,8 @@ export function missingConfigMessage(missing: string[]): string {
     'password: Nextcloud, Fastmail and iCloud all issue one per application.\n' +
     'Optional: CALDAV_CALENDARS to fence the server to named calendars, ' +
     'CALDAV_TIMEZONE for inputs that carry no zone, CALDAV_USER_EMAIL so ' +
-    'respond_to_event can find your own attendee line, CALDAV_MAX_EVENTS, ' +
+    'respond_to_event can find your own attendee line, CALDAV_GUESTS for the ' +
+    'addresses events may invite, CALDAV_MAX_EVENTS, ' +
     'CALDAV_READ_ONLY=true to expose only the read tools, ' +
     'CALDAV_ALLOW_TOOLS / CALDAV_DENY_TOOLS to narrow the tool list, ' +
     'CALDAV_INSECURE_TLS=true to accept self-signed certificates, ' +
@@ -213,6 +221,26 @@ function assertKnownTimezone(zone: string): void {
   }
 }
 
+/**
+ * Reads the addresses events may invite, refusing anything else.
+ *
+ * Fatal rather than skipped: a dropped entry would surface much later, as an
+ * invitation that cannot be sent. The value is not repeated, only its place.
+ */
+function parseGuests(raw: string | undefined): string[] {
+  const guests = splitList(raw).map((entry) => entry.toLowerCase());
+  const bad = guests.findIndex(
+    (guest) => !/^[a-z0-9._%+-]{1,64}@[a-z0-9-]+(?:\.[a-z0-9-]+)+$/.test(guest)
+  );
+  if (bad !== -1) {
+    console.error(
+      `caldav-mcp: entry ${bad + 1} of CALDAV_GUESTS is not an email address.`
+    );
+    process.exit(1);
+  }
+  return guests;
+}
+
 function parseMaxEntries(raw: string | undefined): number {
   if (raw === undefined || raw.trim() === '') return DEFAULT_MAX_ENTRIES;
   const value = Number(raw.trim());
@@ -294,6 +322,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     process.exit(1);
   }
   const calendars = splitList(rawCalendars);
+  const guests = parseGuests(env.CALDAV_GUESTS);
 
   assertKnownTimezone(timezone);
   const maxEntries = parseMaxEntries(rawMaxEntries);
@@ -303,6 +332,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     password,
     token,
     userEmail,
+    guests,
     calendars,
     timezone,
     maxEntries,

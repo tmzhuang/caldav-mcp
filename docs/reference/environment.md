@@ -9,6 +9,7 @@
 | `CALDAV_CALENDARS` | no | every calendar the account can see | Comma-separated calendars this server may touch, by full path or by final path segment |
 | `CALDAV_TIMEZONE` | no | `UTC` | IANA zone for timestamps that carry no offset, e.g. `Europe/Berlin` |
 | `CALDAV_USER_EMAIL` | no | the principal's address set | The address you are invited as, so `respond_to_event` can find your own attendee line |
+| `CALDAV_GUESTS` | no | nobody | Comma-separated email addresses `create_event` and `update_event` may invite. Anybody else is refused |
 | `CALDAV_MAX_EVENTS` | no | `100` | Entries a listing returns by default, 1–500 |
 | `CALDAV_READ_ONLY` | no | `false` | `true` registers only the read tools |
 | `CALDAV_ALLOW_TOOLS` | no | — | Tool names, `list_*` prefixes or `essential`; only these register |

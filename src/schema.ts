@@ -252,6 +252,19 @@ export const recurrenceParam = z
       'series ends up wrong.'
   );
 
+/** The guests of an event, from the configured list. */
+export const guestsParam = z
+  .array(z.string().trim().toLowerCase().max(320).refine(noControl, NO_CONTROL))
+  .max(50)
+  .optional()
+  .describe(
+    'Email addresses to invite. Only addresses the operator listed in ' +
+      'CALDAV_GUESTS are accepted. Replaces the guests from that list: one ' +
+      'left out is uninvited, and an empty array uninvites them all. Other ' +
+      'guests stay as they are. A server with scheduling notifies every guest ' +
+      'who is added, removed or affected by a change.'
+  );
+
 /** Categories, replaced as a whole. */
 export const categoriesParam = z
   .array(z.string().trim().min(1).max(200).refine(noControl, NO_CONTROL))

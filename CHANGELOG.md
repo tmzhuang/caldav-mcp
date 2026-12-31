@@ -11,6 +11,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
      marker last in the file so the link definitions come along. -->
 <!-- #region changelog -->
 
+## [Unreleased]
+
+### Added
+
+- Tasks can repeat: `create_task` and `update_task` take a `recurrence` rule.
+- `CALDAV_GUESTS` lists addresses that `create_event` and `update_event` may
+  invite through `attendees`. Without it nobody can be invited.
+
+### Changed
+
+- `complete_task` on a repeating task finishes one date instead of the whole
+  series: the finished date becomes a completed task of its own and the series
+  moves on, as Tasks.org and Apple Reminders do. `whole_series: true` keeps the
+  old behaviour.
+
 ## [0.2.2] - 2026-12-08
 
 ### Fixed

@@ -645,6 +645,7 @@ export function testConfig(overrides: Partial<Config> = {}): Config {
     password: 'not-a-secret',
     token: undefined,
     userEmail: undefined,
+    guests: [],
     calendars: [],
     timezone: 'Europe/Berlin',
     maxEntries: 100,

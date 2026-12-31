@@ -7,17 +7,25 @@ import {
 } from 'mcp-approval';
 
 import { escapeInvisible } from '../analyze.js';
+import { CalDavApiError } from '../api.js';
 import { resourceUrl } from '../calendars.js';
 import { listEntries, listUndatedTasks, type ToolContext } from '../entries.js';
 import { buildSeriesId, parseEntityId } from '../entity-id.js';
-import { ToolInputError } from '../errors.js';
-import { ICAL, writeTime } from '../ical.js';
+import { PreconditionFailedError, ToolInputError } from '../errors.js';
+import {
+  ICAL,
+  componentsOf,
+  readTime,
+  splitSeries,
+  writeTime,
+} from '../ical.js';
 import {
   notes,
   shapedTask,
   truncated,
   untrustedFields,
 } from '../output-schema.js';
+import { parseRecurrenceId } from '../recurrence.js';
 import {
   errorResult,
   fencedUntrustedResult,
@@ -26,6 +34,14 @@ import {
   run,
   untrustedResult,
 } from '../result.js';
+import {
+  markDone,
+  markOpen,
+  repeats,
+  rollTask,
+  ruleFitsDate,
+  writeDueOfSeries,
+} from '../rolling.js';
 import {
   afterParam,
   alarmsParam,
@@ -36,10 +52,12 @@ import {
   entityIdParam,
   instantParam,
   limitParam,
+  recurrenceParam,
   summaryParam,
   textParam,
   timezoneParam,
 } from '../schema.js';
+import { isCompleted } from '../shape.js';
 import { parseInstant } from '../time.js';
 import {
   applyAlarms,
@@ -48,6 +66,7 @@ import {
   createEntry,
   loadForWrite,
   writableCalendarOf,
+  type LoadedEntry,
 } from '../write.js';
 import {
   CREATE,
@@ -57,6 +76,7 @@ import {
   SET_STATE,
 } from './annotations.js';
 import { loadEntry, resolveWindow } from './common.js';
+import { setRecurrence } from './events-write.js';
 
 /**
  * VTODO: tasks.
@@ -271,6 +291,11 @@ export function registerTaskWriteTools(
           ),
         categories: categoriesParam,
         alarms: alarmsParam,
+        recurrence: recurrenceParam.describe(
+          'Makes the task repeat: a raw RRULE, e.g. "FREQ=WEEKLY;BYDAY=MO". ' +
+            'Needs `due`, which is the first date and has to be one the rule ' +
+            'lands on; leave `start` out.'
+        ),
       }),
       annotations: CREATE,
       outputSchema: z.object({
@@ -285,6 +310,14 @@ export function registerTaskWriteTools(
       run(async () => {
         const registry = await context.discovery.registry();
         const calendar = registry.resolve(args.calendar_id);
+        if (args.recurrence !== undefined) {
+          if (args.due === undefined || args.start !== undefined) {
+            throw new ToolInputError(
+              'caldav-mcp: a repeating task needs `due` and takes no `start`: ' +
+                'its rule counts from the due date. Nothing was written.'
+            );
+          }
+        }
         const created = await createEntry(
           context,
           calendar,
@@ -315,6 +348,11 @@ export function registerTaskWriteTools(
                 zone: due.zone,
                 allDay: due.allDay,
               });
+              if (args.recurrence !== undefined) {
+                writeDueOfSeries(component, due, context.config.timezone);
+                setRecurrence(component, args.recurrence);
+                assertRuleFits(component, context.config.timezone);
+              }
             }
             applyCommonFields(component, {
               summary: args.summary,
@@ -366,6 +404,14 @@ export function registerTaskWriteTools(
         percent_complete: z.number().int().min(0).max(100).optional(),
         categories: categoriesParam,
         alarms: alarmsParam,
+        recurrence: recurrenceParam
+          .nullable()
+          .describe(
+            'A raw RRULE that replaces the task’s rule. Needs a due date the ' +
+              'rule lands on. Pass null to stop the task repeating, leave it ' +
+              'out to keep the rule. On a repeating task a new `due` moves the ' +
+              'start with it.'
+          ),
       }),
       annotations: REPLACE,
       outputSchema: z.object({
@@ -385,6 +431,19 @@ export function registerTaskWriteTools(
         const loaded = await loadForWrite(context, entity, 'entire_series');
         const target = loaded.target;
 
+        if (args.recurrence !== undefined) assertNoOverrides(loaded);
+        if (args.recurrence === null) {
+          for (const name of ['rrule', 'rdate', 'exdate']) {
+            target.removeAllProperties(name);
+          }
+        }
+        if (typeof args.recurrence === 'string' && args.start !== undefined) {
+          throw new ToolInputError(
+            'caldav-mcp: a new rule counts from the due date, so it cannot be ' +
+              'combined with `start`. Nothing was written.'
+          );
+        }
+
         if (args.start === null) {
           // RFC 5545 anchors a rule at DTSTART and a DURATION needs one, so
           // removing the start alone would leave either meaningless. Refused
@@ -397,8 +456,8 @@ export function registerTaskWriteTools(
             throw new ToolInputError(
               'caldav-mcp: this task has a recurrence rule or a duration that ' +
                 'depends on its start, so the start cannot be removed on its ' +
-                'own. Nothing was written. Change the start instead, or remove ' +
-                'the rule in a calendar client.'
+                'own. Nothing was written. Change the start instead, or pass ' +
+                '`recurrence: null` to stop the task repeating.'
             );
           }
           target.removeAllProperties('dtstart');
@@ -415,7 +474,17 @@ export function registerTaskWriteTools(
             allDay: start.allDay,
           });
         }
+        const repeating =
+          typeof args.recurrence === 'string' ||
+          target.getFirstProperty('rrule') !== null;
         if (args.due === null) {
+          if (repeating) {
+            throw new ToolInputError(
+              'caldav-mcp: this task repeats, and a repeating task needs its ' +
+                'due date. Nothing was written. Pass `recurrence: null` as ' +
+                'well to stop it repeating.'
+            );
+          }
           target.removeAllProperties('due');
         } else if (args.due !== undefined) {
           const due = parseInstant(
@@ -424,11 +493,38 @@ export function registerTaskWriteTools(
             context.config.timezone,
             args.timezone
           );
-          writeTime(target, 'due', {
-            instant: due.instant,
-            zone: due.zone,
-            allDay: due.allDay,
-          });
+          if (repeating && args.start === undefined) {
+            writeDueOfSeries(target, due, context.config.timezone);
+          } else {
+            writeTime(target, 'due', {
+              instant: due.instant,
+              zone: due.zone,
+              allDay: due.allDay,
+            });
+          }
+        }
+        if (typeof args.recurrence === 'string') {
+          const due = readTime(target, 'due', context.config.timezone);
+          if (due === undefined) {
+            throw new ToolInputError(
+              'caldav-mcp: a repeating task needs a due date. Nothing was ' +
+                'written. Pass `due` as well.'
+            );
+          }
+          if (args.due === undefined) {
+            const property = target.getFirstProperty('due') as ICAL.Property;
+            const start = new ICAL.Property(property.toJSON(), target);
+            target.removeAllProperties('dtstart');
+            target.addProperty(renamed(start, 'dtstart'));
+          }
+          target.removeAllProperties('rrule');
+          setRecurrence(target, args.recurrence);
+        }
+        if (
+          typeof args.recurrence === 'string' ||
+          (repeating && args.due !== undefined)
+        ) {
+          assertRuleFits(target, context.config.timezone);
         }
         applyCommonFields(target, {
           summary: args.summary,
@@ -468,23 +564,43 @@ export function registerTaskWriteTools(
     {
       title: 'Mark a task done, or reopen it',
       description:
-        'Sets the task’s status. Marking it done records the completion time ' +
-        'and sets it to 100 %; reopening clears both. The previous state is ' +
-        'written down in the entry, so this is reversible — which is why it ' +
-        'does not ask first.',
+        'Marks a task done and records the completion time. For a repeating ' +
+        'task this finishes one date: the finished date is kept as a completed ' +
+        'task of its own, and the series moves on to its next open date. ' +
+        'Without an occurrence id that is the earliest open date. Pass ' +
+        '`done: false` to reopen a completed task.',
       inputSchema: z.object({
         id: entityIdParam,
         done: z
           .boolean()
           .optional()
           .describe('Defaults to true. Pass false to reopen a completed task.'),
+        whole_series: z
+          .boolean()
+          .optional()
+          .describe(
+            'For a repeating task: finish the whole series, so that it does ' +
+              'not come back. Defaults to false, which finishes one date.'
+          ),
       }),
       annotations: SET_STATE,
       outputSchema: z.object({
         ...untrustedFields,
         id: z.string(),
-        status: z.string(),
+        status: z
+          .string()
+          .describe(
+            'What was finished, not the state of a series that goes on.'
+          ),
         completed: z.string().optional().describe('ISO 8601.'),
+        series_continues: z
+          .literal(true)
+          .optional()
+          .describe('The task repeats, and `task` is its next date.'),
+        completed_id: z
+          .string()
+          .optional()
+          .describe('The finished date, kept as a task of its own.'),
         task: shapedTask,
       }),
     },
@@ -495,27 +611,62 @@ export function registerTaskWriteTools(
         const loaded = await loadForWrite(context, entity, 'entire_series');
         const target = loaded.target;
         const done = args.done ?? true;
+        const now = new Date();
 
-        if (done) {
-          const now = new Date();
-          target.updatePropertyWithValue('status', 'COMPLETED');
-          target.updatePropertyWithValue('percent-complete', 100);
-          target.updatePropertyWithValue(
-            'completed',
-            ICAL.Time.fromJSDate(now, true)
+        if (
+          done &&
+          args.whole_series !== true &&
+          repeats(target) &&
+          !isCompleted(target)
+        ) {
+          const roll = rollTask(componentsOf(loaded.root, 'vtodo'), {
+            now,
+            fallbackZone: context.config.timezone,
+            ...(entity.recurrenceId === undefined
+              ? {}
+              : {
+                  wanted: parseRecurrenceId(
+                    entity.recurrenceId,
+                    context.config.timezone
+                  ).instant,
+                }),
+          });
+          const completedId =
+            roll.kind === 'last'
+              ? undefined
+              : await commitRoll(context, loaded, roll.copy);
+          if (roll.kind === 'last') await commit(context, loaded);
+          // The id of the finished date names nothing any more; the series does.
+          const seriesId = buildSeriesId(
+            'vtodo',
+            entity.calendarPath,
+            entity.resourceName
           );
-        } else {
-          target.updatePropertyWithValue('status', 'NEEDS-ACTION');
-          target.removeAllProperties('completed');
-          target.updatePropertyWithValue('percent-complete', 0);
+          const fresh = await loadEntry(
+            context,
+            parseEntityId(seriesId, 'vtodo', registry),
+            registry
+          );
+          return untrustedResult({
+            id: seriesId,
+            status: 'COMPLETED',
+            completed: now.toISOString(),
+            ...(completedId === undefined
+              ? {}
+              : { series_continues: true, completed_id: completedId }),
+            task: fresh.shaped.entry,
+          });
         }
+
+        if (done) markDone(target, now);
+        else markOpen(target);
 
         await commit(context, loaded);
         const fresh = await loadEntry(context, entity, registry);
         return untrustedResult({
           id: args.id,
           status: done ? 'COMPLETED' : 'NEEDS-ACTION',
-          ...(done ? { completed: new Date().toISOString() } : {}),
+          ...(done ? { completed: now.toISOString() } : {}),
           task: fresh.shaped.entry,
         });
       })
@@ -593,4 +744,87 @@ export function registerTaskWriteTools(
         return ownWordsResult({ deleted: true, id: args.id });
       })
   );
+}
+
+function assertNoOverrides(loaded: LoadedEntry): void {
+  if (splitSeries(componentsOf(loaded.root, 'vtodo')).overrides.length > 0) {
+    throw new ToolInputError(
+      'caldav-mcp: some dates of this task are stored as separately edited ' +
+        'occurrences, which a changed rule would leave behind. Nothing was ' +
+        'written. Change the rule in a calendar client.'
+    );
+  }
+}
+
+function assertRuleFits(task: ICAL.Component, fallbackZone: string): void {
+  if (ruleFitsDate(task, fallbackZone)) return;
+  throw new ToolInputError(
+    'caldav-mcp: the due date is not a date this task’s rule lands on, and ' +
+      'clients disagree about what such a task means. Nothing was written. ' +
+      'Pass a `due` the rule lands on, or a rule that fits the date.'
+  );
+}
+
+/** The same value and parameters under another property name. */
+function renamed(property: ICAL.Property, name: string): ICAL.Property {
+  const json = structuredClone(property.toJSON()) as unknown[];
+  return new ICAL.Property([name, ...json.slice(1)] as never);
+}
+
+/**
+ * Stores the finished date, then moves the series on.
+ *
+ * In that order, so that a failure in between leaves a finished task too many
+ * rather than one that was never recorded. If the server refuses the second
+ * write, the first is taken back. If nobody knows whether it went through, as
+ * after a timeout, the copy stays: taking it back could erase the only record
+ * of a date the series has already left behind.
+ */
+async function commitRoll(
+  context: ToolContext,
+  loaded: LoadedEntry,
+  copy: ICAL.Component
+): Promise<string> {
+  const { calendar } = loaded;
+  const created = await createEntry(context, calendar, 'vtodo', (component) => {
+    for (const property of copy.getAllProperties()) {
+      component.addProperty(new ICAL.Property(property.toJSON(), component));
+    }
+    // A private zone name means nothing without its definition.
+    for (const zone of loaded.root.getAllSubcomponents('vtimezone')) {
+      component.parent?.addSubcomponent(new ICAL.Component(zone.toJSON()));
+    }
+  });
+  const id = buildSeriesId('vtodo', calendar.path, created.resourceName);
+  try {
+    await commit(context, loaded);
+    return id;
+  } catch (error) {
+    const refused =
+      error instanceof PreconditionFailedError ||
+      (error instanceof CalDavApiError &&
+        error.status >= 400 &&
+        error.status < 500 &&
+        error.status !== 408);
+    if (!refused) {
+      throw new ToolInputError(
+        'caldav-mcp: the finished date was stored as a completed task, but ' +
+          'the server did not say whether the series moved on to its next ' +
+          'date. Do not repeat the call. Read the series again: if it is still ' +
+          `at the old date, delete the completed task ${id} and try once more.`
+      );
+    }
+    try {
+      const etag = created.etag ?? (await context.api.get(created.url)).etag;
+      if (etag === undefined) throw error;
+      await context.api.del(created.url, etag);
+    } catch {
+      throw new ToolInputError(
+        'caldav-mcp: the server refused to move the series on, and the ' +
+          `completed copy could not be taken back. Delete the task ${id}, ` +
+          'then read the series again before trying once more.'
+      );
+    }
+    throw error;
+  }
 }

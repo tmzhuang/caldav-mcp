@@ -63,6 +63,12 @@
           "format": "string"
         },
         {
+          "name": "CALDAV_GUESTS",
+          "description": "Comma-separated email addresses events may invite (default: nobody)",
+          "isRequired": false,
+          "format": "string"
+        },
+        {
           "name": "CALDAV_MAX_EVENTS",
           "description": "Entries a listing returns by default, 1 to 500 (default: 100)",
           "isRequired": false,
@@ -154,6 +160,12 @@
         {
           "name": "CALDAV_USER_EMAIL",
           "description": "The address you are invited as, so respond_to_event can find your own attendee line",
+          "isRequired": false,
+          "format": "string"
+        },
+        {
+          "name": "CALDAV_GUESTS",
+          "description": "Comma-separated email addresses events may invite (default: nobody)",
           "isRequired": false,
           "format": "string"
         },

@@ -547,6 +547,24 @@ describe('tasks', () => {
     await asking.call('get_task', { id: state.taskId }, { expectError: true });
   });
 
+  it('moves a repeating task on, one date at a time', async () => {
+    const created = await data(asking, 'create_task', {
+      calendar_id: WORK,
+      summary: 'Water the plants',
+      due: '2026-09-07T09:00:00',
+      recurrence: 'FREQ=WEEKLY;COUNT=2',
+    });
+    const id = created.id as string;
+    const first = await data(asking, 'complete_task', { id });
+    expect(first.series_continues).toBe(true);
+    const next = await data(asking, 'get_task', { id });
+    expect(JSON.stringify(next.task)).toContain('2026-09-14');
+    const last = await data(asking, 'complete_task', { id });
+    expect(last.series_continues).toBeUndefined();
+    await asking.call('delete_task', { id: first.completed_id });
+    await asking.call('delete_task', { id });
+  });
+
   it('finds a task that has no date, which a windowed listing leaves out', async () => {
     // Radicale does return such a task to a windowed query (RFC 4791 9.9
     // matches it through CREATED); the listing cannot place it in time, so it
